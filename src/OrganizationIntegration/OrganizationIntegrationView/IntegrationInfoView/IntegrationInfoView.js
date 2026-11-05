@@ -35,11 +35,16 @@ const IntegrationInfoView = ({
   const defaultAcquisitionMethodsLabels = useMemo(() => {
     const defaultAcquisitionMethods = integrationConfig?.ediConfig?.defaultAcquisitionMethods || [];
 
+    // Claiming: an empty list covers every method that no other integration on the channel lists.
+    if (isClaimingType && !defaultAcquisitionMethods.length) {
+      return <FormattedMessage id="ui-organizations.integration.info.acquisitionMethods.allRemaining" />;
+    }
+
     return acqMethods
       .filter(({ id }) => defaultAcquisitionMethods.includes(id))
       .map((acqMethod) => getAcqMethodLabel(acqMethod, { intl, withDeprecatedSuffix: true }))
       .join(', ');
-  }, [integrationConfig?.ediConfig?.defaultAcquisitionMethods, acqMethods, intl]);
+  }, [integrationConfig?.ediConfig?.defaultAcquisitionMethods, acqMethods, intl, isClaimingType]);
 
   const integrationType = useMemo(() => {
     const translationKey = Object.entries(INTEGRATION_TYPE).find(([, value]) => {

@@ -15,6 +15,7 @@ import {
 import { getAcqMethodLabel } from '@folio/stripes-acq-components';
 
 import {
+  FILE_FORMAT,
   INTEGRATION_TYPE,
   TRANSMISSION_METHOD,
 } from '../../constants';
@@ -25,15 +26,25 @@ const IntegrationInfoView = ({
 }) => {
   const intl = useIntl();
   const isDefaultConfig = integrationConfig?.isDefaultConfig;
+  const isClaimingType = integrationConfig?.integrationType === INTEGRATION_TYPE.claiming;
+  const isFormatEDI = integrationConfig?.fileFormat === FILE_FORMAT.edi;
+
+  // Same rule as in the form: claiming shows account numbers only for EDI.
+  const showAccountNumbers = !isDefaultConfig && (!isClaimingType || isFormatEDI);
 
   const defaultAcquisitionMethodsLabels = useMemo(() => {
     const defaultAcquisitionMethods = integrationConfig?.ediConfig?.defaultAcquisitionMethods || [];
+
+    // Claiming: an empty list covers every method that no other integration on the channel lists.
+    if (isClaimingType && !defaultAcquisitionMethods.length) {
+      return <FormattedMessage id="ui-organizations.integration.info.acquisitionMethods.allRemaining" />;
+    }
 
     return acqMethods
       .filter(({ id }) => defaultAcquisitionMethods.includes(id))
       .map((acqMethod) => getAcqMethodLabel(acqMethod, { intl, withDeprecatedSuffix: true }))
       .join(', ');
-  }, [integrationConfig?.ediConfig?.defaultAcquisitionMethods, acqMethods, intl]);
+  }, [integrationConfig?.ediConfig?.defaultAcquisitionMethods, acqMethods, intl, isClaimingType]);
 
   const integrationType = useMemo(() => {
     const translationKey = Object.entries(INTEGRATION_TYPE).find(([, value]) => {
@@ -75,14 +86,16 @@ const IntegrationInfoView = ({
           />
         </Col>
 
-        <Col xs={3}>
-          <Checkbox
-            label={<FormattedMessage id="ui-organizations.integration.info.isDefaultConfig" />}
-            checked={integrationConfig.isDefaultConfig}
-            vertical
-            disabled
-          />
-        </Col>
+        {!isClaimingType && (
+          <Col xs={3}>
+            <Checkbox
+              label={<FormattedMessage id="ui-organizations.integration.info.isDefaultConfig" />}
+              checked={integrationConfig.isDefaultConfig}
+              vertical
+              disabled
+            />
+          </Col>
+        )}
       </Row>
       <Row>
         <Col
@@ -118,7 +131,7 @@ const IntegrationInfoView = ({
         <Col
           data-test-edi-acq-methods
           xs={6}
-          md={3}
+          md={4}
         >
           <KeyValue
             label={<FormattedMessage id="ui-organizations.integration.info.acquisitionMethods" />}
@@ -127,11 +140,11 @@ const IntegrationInfoView = ({
         </Col>
 
         {
-          !isDefaultConfig && (
+          showAccountNumbers && (
             <Col
               data-test-edi-account-numbers
               xs={6}
-              md={3}
+              md={4}
             >
               <KeyValue
                 label={<FormattedMessage id="ui-organizations.integration.edi.accountNumbers" />}

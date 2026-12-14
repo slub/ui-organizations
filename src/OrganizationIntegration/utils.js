@@ -8,9 +8,13 @@ import {
 } from '@folio/stripes-acq-components';
 
 import {
+  CLAIMING_TRANSMISSION_METHODS,
   EDI_NAMING_TOKENS,
+  EXPORT_TYPES,
   FILE_FORMAT,
   INTEGRATION_TYPE,
+  PLANNED_TRANSMISSION_METHOD,
+  TEMPLATE_SCOPE,
   TRANSMISSION_METHOD,
 } from './constants';
 
@@ -135,6 +139,17 @@ export const getTransmissionMethodOptions = (intl, methods = Object.values(TRANS
     }));
 };
 
+// Claiming offers its methods plus the planned ones as disabled options, so they show up in discussions.
+export const getClaimingTransmissionMethodOptions = (intl) => {
+  const plannedOptions = Object.entries(PLANNED_TRANSMISSION_METHOD).map(([key, value]) => ({
+    label: intl.formatMessage({ id: `ui-organizations.integration.info.transmissionMethod.${key}` }),
+    value,
+    disabled: true,
+  }));
+
+  return [...getTransmissionMethodOptions(intl, CLAIMING_TRANSMISSION_METHODS), ...plannedOptions];
+};
+
 export const getFileFormatOptions = () => {
   return Object.values(FILE_FORMAT).map((value) => ({
     label: value,
@@ -189,6 +204,73 @@ export const isOrderingIntegration = (config) => {
   return isIntegrationType(config, INTEGRATION_TYPE.ordering);
 };
 
+export const getTemplateScope = (config) => {
+  return isClaimingIntegration(config) ? TEMPLATE_SCOPE.claiming : TEMPLATE_SCOPE.ordering;
+};
+
+// The other claiming integrations of the vendor on the same transmission method: the claim stage
+// names a channel, so one channel should resolve to one integration per acquisition method.
+const getOtherClaimingIntegrationsOnChannel = (integrations, currentIntegration) => {
+  const currentConfig = currentIntegration?.exportTypeSpecificParameters?.vendorEdiOrdersExportConfig;
+
+  return (integrations || []).filter(integration => {
+    const config = integration.exportTypeSpecificParameters?.vendorEdiOrdersExportConfig;
+
+    return (
+      integration.id !== currentIntegration?.id
+      && integration.type === EXPORT_TYPES.claims
+      && config?.transmissionMethod === currentConfig?.transmissionMethod
+    );
+  });
+};
+
+// Names of the other claiming integrations on the channel without acquisition methods, i.e. the ones
+// that already cover the remaining methods there.
+export const getRemainingAcqMethodsIntegrationNames = (integrations, currentIntegration) => {
+  return getOtherClaimingIntegrationsOnChannel(integrations, currentIntegration)
+    .map(integration => ({
+      integration,
+      config: integration.exportTypeSpecificParameters?.vendorEdiOrdersExportConfig,
+    }))
+    .filter(({ config }) => !config?.ediConfig?.defaultAcquisitionMethods?.length)
+    .map(({ integration, config }) => config?.configName || integration.id);
+};
+
+// Acquisition methods that other claiming integrations of the vendor with the same transmission method
+// already cover, mapped to the names of those integrations.
+export const getAcquisitionMethodsInUse = (integrations, currentIntegration) => {
+  const methodsInUse = new Map();
+
+  getOtherClaimingIntegrationsOnChannel(integrations, currentIntegration)
+    .forEach(integration => {
+      const { configName, ediConfig } = integration.exportTypeSpecificParameters?.vendorEdiOrdersExportConfig || {};
+
+      (ediConfig?.defaultAcquisitionMethods || []).forEach(methodId => {
+        methodsInUse.set(methodId, [...(methodsInUse.get(methodId) || []), configName || integration.id]);
+      });
+    });
+
+  return methodsInUse;
+};
+
+// Lists the claiming integration's acquisition methods that overlap with other claiming integrations,
+// e.g. "Purchase (Name A, Name B); Gift (Name C)".
+export const getAcquisitionMethodsInUseMessage = (integrations, integration, acqMethods = []) => {
+  if (!isClaimingIntegration(integration)) return '';
+
+  const methodsInUse = getAcquisitionMethodsInUse(integrations, integration);
+  const { ediConfig } = integration?.exportTypeSpecificParameters?.vendorEdiOrdersExportConfig || {};
+
+  return (ediConfig?.defaultAcquisitionMethods || [])
+    .filter(methodId => methodsInUse.has(methodId))
+    .map(methodId => {
+      const methodName = acqMethods.find(({ id }) => id === methodId)?.value || methodId;
+
+      return `${methodName} (${methodsInUse.get(methodId).join(', ')})`;
+    })
+    .join('; ');
+};
+
 export const getDuplicateTimestamp = ({ intl }) => {
   const timestamp = intl.formatDate(Date.now(), {
     year: 'numeric',
@@ -223,7 +305,7 @@ const isEmailOrderingIntegration = (config) => {
 };
 
 // `validateRequired` lets an empty array pass, so multi-selects need their own check.
-const validateRequiredList = (value) => {
+export const validateRequiredList = (value) => {
   return value?.length ? undefined : <FormattedMessage id="stripes-acq-components.validation.required" />;
 };
 

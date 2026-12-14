@@ -1,6 +1,9 @@
 import get from 'lodash/get';
 import PropTypes from 'prop-types';
-import { useMemo } from 'react';
+import {
+  useMemo,
+  useState,
+} from 'react';
 import {
   Field,
   useForm,
@@ -25,7 +28,6 @@ import {
 } from '@folio/stripes-acq-components';
 
 import {
-  CLAIMING_TRANSMISSION_METHODS,
   EXPORT_TYPES,
   FILE_FORMAT,
   INTEGRATION_TYPE,
@@ -33,24 +35,29 @@ import {
   TRANSMISSION_METHOD,
 } from '../../constants';
 import { AccountNumbersInUseBanner } from '../../AccountNumbersInUseBanner';
+import { AcquisitionMethodsInUseBanner } from '../../AcquisitionMethodsInUseBanner';
 import {
   buildAvailableAccounts,
   getAccountOptions,
+  getClaimingTransmissionMethodOptions,
   getFileFormatOptions,
   getIntegrationTypeOptions,
   getSelectableAcqMethods,
   getTransmissionMethodOptions,
+  isClaimingIntegration,
   isFileFormatEDI,
   isOrderingIntegration,
   isTransmissionMethodEmail,
   isTransmissionMethodFTP,
   validateAccountNumbersField,
   validateAcquisitionMethodsField,
+  validateRequiredList,
 } from '../../utils';
 
 const ACCOUNT_NO_LIST_FIELD = 'exportTypeSpecificParameters.vendorEdiOrdersExportConfig.ediConfig.accountNoList';
 const ACQ_METHODS_FIELD = 'exportTypeSpecificParameters.vendorEdiOrdersExportConfig.ediConfig.defaultAcquisitionMethods';
 const NO_ACCOUNTS = [];
+const NO_ACQ_METHODS = [];
 
 export const IntegrationInfoForm = ({
   acqMethods,
@@ -71,6 +78,7 @@ export const IntegrationInfoForm = ({
   } = getState() || {};
 
   const isFormatEDI = isFileFormatEDI(formValues);
+  const isClaimingType = isClaimingIntegration(formValues);
   const isOrderingType = isOrderingIntegration(formValues);
   const isMethodEmail = isTransmissionMethodEmail(formValues);
   const isMethodFTP = isTransmissionMethodFTP(formValues);
@@ -80,9 +88,19 @@ export const IntegrationInfoForm = ({
     ?.vendorEdiOrdersExportConfig
     ?.isDefaultConfig;
 
+  // Claiming ignores account numbers; only the backend's EDI validation still demands them.
+  const showAccountNumbers = !isDefaultConfig && (!isClaimingType || isFormatEDI);
+
   const { id, type } = formValues || {};
   const storedAccounts = get(initialValues, ACCOUNT_NO_LIST_FIELD) || NO_ACCOUNTS;
   const selectedAccounts = get(formValues, ACCOUNT_NO_LIST_FIELD) || NO_ACCOUNTS;
+  const selectedAcqMethods = get(formValues, ACQ_METHODS_FIELD) || NO_ACQ_METHODS;
+
+  // Claiming: an empty list covers every acquisition method that no other claiming integration with
+  // the same transmission method lists. The checkbox only makes that visible, nothing is stored for it.
+  const [coversRemainingAcqMethods, setCoversRemainingAcqMethods] = useState(
+    isClaimingType && selectedAcqMethods.length === 0,
+  );
 
   const accountOptions = useMemo(() => {
     // Stored accounts stay selectable until the form is saved, selected ones must not disappear on type change.
@@ -96,10 +114,11 @@ export const IntegrationInfoForm = ({
   );
 
   const integrationTypeOptions = useMemo(() => getIntegrationTypeOptions(intl), [intl]);
-  const transmissionMethods = isOrderingType ? ORDERING_TRANSMISSION_METHODS : CLAIMING_TRANSMISSION_METHODS;
   const transmissionMethodOptions = useMemo(
-    () => getTransmissionMethodOptions(intl, transmissionMethods),
-    [intl, transmissionMethods],
+    () => (isOrderingType
+      ? getTransmissionMethodOptions(intl, ORDERING_TRANSMISSION_METHODS)
+      : getClaimingTransmissionMethodOptions(intl)),
+    [intl, isOrderingType],
   );
   const fileFormatOptions = useMemo(() => getFileFormatOptions(), []);
 
@@ -108,6 +127,8 @@ export const IntegrationInfoForm = ({
   const handleIntegrationTypeChange = ({ target: { value } }) => {
     batch(() => {
       change(`${configPath}.integrationType`, value);
+      // Templates are scoped per integration type, so the previous choice would be invalid.
+      change(`${configPath}.ediEmail.emailTemplate`, undefined);
 
       switch (value) {
         case INTEGRATION_TYPE.ordering: {
@@ -119,15 +140,21 @@ export const IntegrationInfoForm = ({
         case INTEGRATION_TYPE.claiming: {
           change('type', EXPORT_TYPES.claims);
           change(`${configPath}.ediSchedule`, null);
-
-          if (isMethodEmail) {
-            change(`${configPath}.transmissionMethod`, TRANSMISSION_METHOD.ftp);
-          }
+          // The default flag only matters for order export and its field is hidden for claiming.
+          change(`${configPath}.isDefaultConfig`, false);
+          setCoversRemainingAcqMethods(selectedAcqMethods.length === 0);
           break;
         }
         default: break;
       }
     });
+  };
+
+  const handleCoversRemainingAcqMethodsChange = ({ target: { checked } }) => {
+    setCoversRemainingAcqMethods(checked);
+
+    // `undefined` drops the key, so the request carries no list at all, as a new integration always did.
+    if (checked) change(ACQ_METHODS_FIELD, undefined);
   };
 
   const handleTransmissionMethodChange = ({ target: { value } }) => {
@@ -147,10 +174,20 @@ export const IntegrationInfoForm = ({
       id="integrationInfo"
       label={<FormattedMessage id="ui-organizations.integration.info" />}
     >
-      <AccountNumbersInUseBanner
-        integrationConfigs={integrationConfigs}
-        integrationConfig={formValues}
-      />
+      {showAccountNumbers && (
+        <AccountNumbersInUseBanner
+          integrationConfigs={integrationConfigs}
+          integrationConfig={formValues}
+        />
+      )}
+      {isClaimingType && (
+        <AcquisitionMethodsInUseBanner
+          acqMethods={acqMethods}
+          coversRemainingAcqMethods={coversRemainingAcqMethods}
+          integrationConfigs={integrationConfigs}
+          integrationConfig={formValues}
+        />
+      )}
       <Row>
         <Col xs={3}>
           <Field
@@ -171,17 +208,19 @@ export const IntegrationInfoForm = ({
           />
         </Col>
 
-        <Col xs={3}>
-          <Field
-            component={Checkbox}
-            type="checkbox"
-            fullWidth
-            label={<FormattedMessage id="ui-organizations.integration.info.isDefaultConfig" />}
-            name="exportTypeSpecificParameters.vendorEdiOrdersExportConfig.isDefaultConfig"
-            vertical
-            disabled={Boolean(defaultIntegration)}
-          />
-        </Col>
+        {!isClaimingType && (
+          <Col xs={3}>
+            <Field
+              component={Checkbox}
+              type="checkbox"
+              fullWidth
+              label={<FormattedMessage id="ui-organizations.integration.info.isDefaultConfig" />}
+              name="exportTypeSpecificParameters.vendorEdiOrdersExportConfig.isDefaultConfig"
+              vertical
+              disabled={Boolean(defaultIntegration)}
+            />
+          </Col>
+        )}
       </Row>
       <Row>
         <Col xs={3}>
@@ -222,26 +261,38 @@ export const IntegrationInfoForm = ({
         <Col
           data-test-edi-acq-methods
           xs={6}
-          md={3}
+          md={4}
         >
-          <Field
-            label={<FormattedMessage id="ui-organizations.integration.info.acquisitionMethods" />}
-            name={ACQ_METHODS_FIELD}
-            component={Select}
-            dataOptions={acqMethodOptions}
-            fullWidth
-            multiple
-            required={isOrderingType && isMethodEmail}
-            validate={validateAcquisitionMethodsField}
-            validateFields={[]}
-          />
+          {isClaimingType && (
+            <Checkbox
+              checked={coversRemainingAcqMethods}
+              fullWidth
+              label={<FormattedMessage id="ui-organizations.integration.info.acquisitionMethods.allRemaining" />}
+              onChange={handleCoversRemainingAcqMethodsChange}
+              vertical
+            />
+          )}
+          {!(isClaimingType && coversRemainingAcqMethods) && (
+            <Field
+              label={<FormattedMessage id="ui-organizations.integration.info.acquisitionMethods" />}
+              name={ACQ_METHODS_FIELD}
+              component={Select}
+              dataOptions={acqMethodOptions}
+              fullWidth
+              multiple
+              size={8}
+              required={(isOrderingType && isMethodEmail) || isClaimingType}
+              validate={isClaimingType ? validateRequiredList : validateAcquisitionMethodsField}
+              validateFields={[]}
+            />
+          )}
         </Col>
         {
-          !isDefaultConfig && (
+          showAccountNumbers && (
             <Col
               data-test-edi-account-numbers
               xs={6}
-              md={3}
+              md={4}
             >
               <Field
                 label={<FormattedMessage id="ui-organizations.integration.edi.accountNumbers" />}
